@@ -7,6 +7,9 @@
 
 #import "FBVideoStream.h"
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wgnu-folding-constant"
+
 #import <os/lock.h>
 
 #import "FBCollectionInformation.h"

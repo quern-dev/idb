@@ -155,7 +155,14 @@
   static NSError *savedError;
   dispatch_once(&onceToken, ^{
     NSError *innerError = nil;
+    // Try the fast symlink path first
     directory = [FBXcodeDirectory symlinkedDeveloperDirectoryWithError:&innerError];
+    if (!directory) {
+      // Fall back to running xcode-select -p as a subprocess.
+      // The symlink at /var/db/xcode_select_link may not exist on all setups.
+      innerError = nil;
+      directory = [[FBXcodeDirectory xcodeSelectDeveloperDirectory] await:&innerError];
+    }
     savedError = innerError;
   });
   if (error) {

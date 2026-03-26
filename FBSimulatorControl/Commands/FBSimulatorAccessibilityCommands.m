@@ -314,7 +314,7 @@ static const CGFloat kDefaultCellSize = 10.0;
   // Fill cells row by row using memset for efficiency
   NSUInteger fillWidth = (NSUInteger)(maxX - minX + 1);
   for (NSInteger y = minY; y <= maxY; y++) {
-    memset(&_grid[y * _width + minX], 1, fillWidth);
+    memset(&_grid[(NSUInteger)y * _width + (NSUInteger)minX], 1, fillWidth);
   }
 }
 
@@ -339,7 +339,7 @@ static const CGFloat kDefaultCellSize = 10.0;
   }
 
   // O(1) lookup in the grid array
-  return _grid[cellY * _width + cellX] != 0;
+  return _grid[(NSUInteger)cellY * _width + (NSUInteger)cellX] != 0;
 }
 
 - (CGFloat)coverageRatio
@@ -725,6 +725,114 @@ static NSString *const FBAXDiscoveryMethodPointGrid = @"point_grid";
   return discoveredElements;
 }
 
+#pragma mark - Childless Group Probing
+
+static NSString *const FBAXDiscoveryMethodGroupProbe = @"group_probe";
+
+/**
+ Minimum frame area (in points²) for a Group to be considered worth probing.
+ Small groups (e.g., icon containers) are unlikely to have hidden children.
+ */
+static const CGFloat kMinGroupProbeArea = 5000.0;
+
+/**
+ Step size for probing within childless groups. Smaller than the remote content
+ grid (50px) since group contents are typically denser.
+ */
+static const CGFloat kGroupProbeStepSize = 30.0;
+
+/**
+ Probe childless Group elements to discover hidden children.
+
+ accessibilityChildren returns empty for certain container elements (e.g., UITableView
+ with 0 rows reporting as "Empty list"), but objectAtPoint can still find elements
+ within their frames. This method scans the main element list for such groups and
+ probes their interiors via hit-testing to discover the hidden children.
+
+ See: https://github.com/facebook/idb/issues/767
+ */
+- (NSArray<NSDictionary *> *)probeChildlessGroupsInElements:(NSArray<NSDictionary<NSString *, id> *> *)elements
+                                                       keys:(NSSet<NSString *> *)keys
+                                               frontmostPid:(pid_t)frontmostPid
+                                                  collector:(nullable FBAccessibilityProfilingCollector *)collector
+{
+  NSMutableArray<NSDictionary *> *discoveredElements = [NSMutableArray array];
+  NSMutableSet<NSValue *> *discoveredFrames = [NSMutableSet set];
+
+  NSMutableSet<NSString *> *keysWithFrame = [keys mutableCopy];
+  [keysWithFrame addObject:@"AXFrame"];
+
+  for (NSDictionary<NSString *, id> *element in elements) {
+    // Only probe Group-type elements
+    NSString *role = element[@"role"];
+    if (![role isEqualToString:@"AXGroup"]) {
+      continue;
+    }
+
+    // Check if this group has a large enough frame to be worth probing
+    NSDictionary *frameDict = element[@"frame"];
+    if (!frameDict) {
+      continue;
+    }
+    CGFloat x = [frameDict[@"x"] doubleValue];
+    CGFloat y = [frameDict[@"y"] doubleValue];
+    CGFloat width = [frameDict[@"width"] doubleValue];
+    CGFloat height = [frameDict[@"height"] doubleValue];
+    CGFloat area = width * height;
+    if (area < kMinGroupProbeArea) {
+      continue;
+    }
+
+    // Probe the group's interior with hit-testing
+    CGRect groupFrame = CGRectMake(x, y, width, height);
+    for (CGFloat py = kGroupProbeStepSize; py < height - kGroupProbeStepSize; py += kGroupProbeStepSize) {
+      for (CGFloat px = kGroupProbeStepSize; px < width - kGroupProbeStepSize; px += kGroupProbeStepSize) {
+
+        CGPoint point = CGPointMake(groupFrame.origin.x + px, groupFrame.origin.y + py);
+
+        AXPTranslationObject *hitTranslation = [self.translator objectAtPoint:point displayId:0 bridgeDelegateToken:self.token];
+        if (!hitTranslation) {
+          continue;
+        }
+
+        hitTranslation.bridgeDelegateToken = self.token;
+
+        AXPMacPlatformElement *hitElement = [self.translator macPlatformElementFromTranslation:hitTranslation];
+        if (!hitElement) {
+          continue;
+        }
+
+        CGRect hitFrame = hitElement.accessibilityFrame;
+
+        // Skip if this is the group itself (same frame)
+        if (CGRectEqualToRect(hitFrame, groupFrame)) {
+          continue;
+        }
+
+        // Deduplicate by frame
+        NSValue *hitFrameValue = [NSValue valueWithRect:hitFrame];
+        if ([discoveredFrames containsObject:hitFrameValue]) {
+          continue;
+        }
+        [discoveredFrames addObject:hitFrameValue];
+
+        NSDictionary *elemDict = [FBSimulatorAccessibilitySerializer
+          accessibilityDictionaryForElement:hitElement
+                                      token:self.token
+                                       keys:keysWithFrame
+                                  collector:collector
+                               frontmostPid:frontmostPid
+                               coverageGrid:nil
+                                   seenPids:nil
+                            discoveryMethod:FBAXDiscoveryMethodGroupProbe];
+        [discoveredElements addObject:elemDict];
+      }
+    }
+  }
+
+  return discoveredElements;
+}
+
 #pragma mark - Remote Content Processing
 
 /**
@@ -820,6 +928,21 @@ static NSString *const FBAXDiscoveryMethodPointGrid = @"point_grid";
                        coverageGrid:grid
                            seenPids:seenPids
                  applicationElement:options.nestedFormat ? &applicationElement : nil];
+
+  // Probe childless Group elements to discover hidden children (fixes #767).
+  // This must run after the recursive traversal so we know which groups are childless,
+  // and requires a translator for hit-testing.
+  if (self.translator) {
+    pid_t fmPid = element.translation.pid;
+    NSArray<NSDictionary *> *groupProbeElements = [self
+      probeChildlessGroupsInElements:mainAppElements
+                                keys:options.keys
+                        frontmostPid:fmPid
+                           collector:collector];
+    if (groupProbeElements.count > 0) {
+      [mainAppElements addObjectsFromArray:groupProbeElements];
+    }
+  }
 
   // Calculate base coverage after main traversal
   NSNumber *frameCoverage = nil;
