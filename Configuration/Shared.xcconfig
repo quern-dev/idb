@@ -28,6 +28,10 @@ GCC_OPTIMIZATION_LEVEL = 0
 GCC_TREAT_IMPLICIT_FUNCTION_DECLARATIONS_AS_ERRORS = YES
 GCC_TREAT_INCOMPATIBLE_POINTER_TYPE_WARNINGS_AS_ERRORS = YES
 GCC_TREAT_WARNINGS_AS_ERRORS = YES
+// Xcode 27's clang adds these, and the macOS 12 deployment target it requires
+// surfaces deprecations the old 10.14 target hid. Kept visible as warnings
+// rather than errors so the companion builds without rewriting working code.
+WARNING_CFLAGS = $(inherited) -Wno-error=deprecated-declarations -Wno-error=implicit-int-float-conversion
 GCC_WARN_64_TO_32_BIT_CONVERSION = YES
 GCC_WARN_ABOUT_DEPRECATED_FUNCTIONS = YES
 GCC_WARN_ABOUT_MISSING_FIELD_INITIALIZERS = YES
@@ -51,7 +55,7 @@ GCC_WARN_UNUSED_VALUE = YES
 GCC_WARN_UNUSED_VARIABLE = YES
 
 // SDK & OS Versions
-MACOSX_DEPLOYMENT_TARGET = 10.14
+MACOSX_DEPLOYMENT_TARGET = 12.0
 SDKROOT = macosx
 
 // Compile-Time Settings

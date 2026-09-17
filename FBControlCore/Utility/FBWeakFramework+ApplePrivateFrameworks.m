@@ -19,7 +19,20 @@
 
 + (instancetype)SimulatorKit
 {
-  return [FBWeakFramework xcodeFrameworkWithRelativePath:@"Library/PrivateFrameworks/SimulatorKit.framework" requiredClassNames:@[]];
+  // Xcode 27 moved SimulatorKit out of Contents/Developer/Library/PrivateFrameworks
+  // and into Contents/SharedFrameworks. Prefer the historical location so older
+  // Xcodes load exactly what they always did, and fall back to the new one.
+  NSString *legacy = @"Library/PrivateFrameworks/SimulatorKit.framework";
+  NSString *shared = @"../SharedFrameworks/SimulatorKit.framework";
+  NSString *developerDirectory = FBXcodeConfiguration.developerDirectory;
+  NSString *legacyPath = [developerDirectory stringByAppendingPathComponent:legacy];
+  NSString *sharedPath = [[developerDirectory stringByAppendingPathComponent:shared] stringByStandardizingPath];
+  NSFileManager *fileManager = NSFileManager.defaultManager;
+  NSString *relativePath = legacy;
+  if (![fileManager fileExistsAtPath:legacyPath] && [fileManager fileExistsAtPath:sharedPath]) {
+    relativePath = shared;
+  }
+  return [FBWeakFramework xcodeFrameworkWithRelativePath:relativePath requiredClassNames:@[]];
 }
 
 + (instancetype)DTXConnectionServices
